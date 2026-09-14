@@ -271,7 +271,7 @@ typedef uint32_t freq_t;
 #define POINTS_SET             {51, SWEEP_POINTS_MAX}
 #define POINTS_COUNT_DEFAULT   SWEEP_POINTS_MAX
 #endif
-
+extern uint16_t area_width;
 extern float measured[2][SWEEP_POINTS_MAX][2];
 
 #define CAL_TYPE_COUNT  5
@@ -484,6 +484,11 @@ void tlv320aic3204_write_reg(uint8_t page, uint8_t reg, uint8_t data);
  * vna_math.c
  */
 #include "vna_math.h"
+
+/*
+ * trace_analysis.h
+ */
+#include "trace_analysis.h"
 
 /*
  * plot.c
@@ -992,6 +997,10 @@ typedef struct marker {
   freq_t   frequency;
 } marker_t;
 
+#ifdef __USE_SD_CARD__
+#include "autosave.h"
+#endif
+
 typedef struct config {
   uint32_t magic;
   uint32_t _harmonic_freq_threshold;
@@ -1009,6 +1018,7 @@ typedef struct config {
   float    _measure_r;
   uint8_t  _band_mode;
   uint8_t  _reserved[3];
+  autosave_config_t autosave; // Auto Save configuration (8 bytes, aligned)
   uint32_t checksum;
 } config_t;
 
@@ -1209,6 +1219,7 @@ enum {
   LCD_DISABLE_CAL_COLOR,  // Calibration state on disable color
   LCD_LINK_COLOR,         // UI menu button text for values color
   LCD_TXT_SHADOW_COLOR,   // Plot area text border color
+  LCD_REC_INDICATOR,      // REC Indicator
 };
 
 #define LCD_DEFAULT_PALETTE {\
@@ -1239,6 +1250,7 @@ enum {
 [LCD_DISABLE_CAL_COLOR] = RGB565(255,  0,  0), \
 [LCD_LINK_COLOR       ] = RGB565(  0,  0,192), \
 [LCD_TXT_SHADOW_COLOR ] = RGB565(  0,  0,  0), \
+[LCD_REC_INDICATOR]     = RGB565(255,  0,  0), \
 }
 
 #define GET_PALETTE_COLOR(idx)  config._lcd_palette[idx]
@@ -1413,6 +1425,10 @@ void ui_touch_draw_test(void);
 void ui_enter_dfu(void);
 
 void ui_message_box(const char *header, const char *text, uint32_t delay);
+
+#ifdef __USE_AUTO_SAVE__
+void ui_draw_autosave_indicator(void);
+#endif
 
 // Irq operation process set
 #define OP_NONE       0x00
