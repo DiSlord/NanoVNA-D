@@ -40,14 +40,22 @@ band_list_t band_lists[BAND_LIST_SLOTS];
 
 // Scratch memory for segments and frequencies (RAM, ~130 bytes)
 static band_seg_t  band_segs[BAND_LIST_MAX];
-static band_freq_t band_freqs[SWEEP_POINTS_MAX];
+// Not stored: the frequency of point idx is recomputed from the segments, which
+// costs a handful of compares and saves SWEEP_POINTS_MAX*4 bytes of RAM (the H4
+// has about 1.5k of heap left, so that matters).
 static uint16_t    band_seg_count  = 0;
 static uint16_t    band_sweep_pts  = 0;
 static uint8_t     band_mode       = 0;   // 0 = plain sweep, 1 = band list sweep
 static uint8_t     band_stale      = 0;   // 1 = selection changed, rebuild before next sweep
 
-// Slot used by the UI when it has no better idea (one shared list)
+// Slot the sweep is built from; the UI points it at the list it edits
 static uint16_t band_list_active = 0;
+
+void band_list_select(uint16_t slot) {
+  if (slot >= BAND_LIST_SLOTS || slot == band_list_active) return;
+  band_list_active = slot;
+  band_stale = 1;                               // rebuild from the new list
+}
 
 int band_list_new(const band_def_t *bands, uint8_t count, uint16_t mask) {
   for (int i = 0; i < BAND_LIST_SLOTS; i++) {
@@ -108,7 +116,7 @@ uint16_t band_list_segments(const band_list_t *bl, band_seg_t *segs, uint16_t ma
  * sweep), but never less than 2 points, so a narrow band is still visible.
  * A segment that cannot be given a single point is dropped.
  */
-uint16_t band_segments_points(const band_seg_t *segs, uint16_t count,
+uint16_t band_segments_points(band_seg_t *segs, uint16_t count,
                               band_freq_t *freqs, uint16_t points) {
   if (count == 0 || points < 2) return 0;
   uint64_t total_span = 0;
@@ -116,28 +124,39 @@ uint16_t band_segments_points(const band_seg_t *segs, uint16_t count,
   for (uint16_t i = 0; i < count; i++) {
     uint64_t span = (uint64_t)segs[i].f1 - segs[i].f0;
     total_span += span ? span : 1;
-    used += 2;                                  // reserve a start and a stop point
+    used += 1;                                  // one point per segment to start with
   }
   if (used > points) used = points;             // very many segments, keep what fits
 
-  uint16_t left = points - used;                // points to share by span
+  uint16_t left = points - used;                // extra points, shared by span
+  uint16_t given = 0;                           // extra points handed out so far
   uint16_t idx  = 0;
   for (uint16_t i = 0; i < count && idx < points; i++) {
     uint64_t span = (uint64_t)segs[i].f1 - segs[i].f0;
     if (span == 0) span = 1;
-    uint16_t seg_pts = 2;
-    if (total_span) seg_pts += (uint16_t)((uint64_t)left * span / total_span);
-    if (seg_pts > points - idx) seg_pts = points - idx;
-    if (seg_pts < 2) {                          // out of points, drop the rest
-      break;
+    uint16_t seg_pts = 1;                       // one point: the band start
+    if (total_span) {
+      uint16_t share = (uint16_t)((uint64_t)left * span / total_span);
+      if (i == count - 1) share = left - given; // last segment takes the rounding rest
+      if (share > left - given) share = left - given;
+      given += share;
+      seg_pts += share;
     }
-    band_freq_t step = (segs[i].f1 - segs[i].f0) / (seg_pts - 1);
-    if (step == 0) step = 1;
-    band_freq_t f = segs[i].f0;
-    for (uint16_t j = 0; j < seg_pts && idx < points; j++, idx++, f += step)
-      freqs[idx] = f;
-    // last point of the segment sits exactly on the band edge
-    freqs[idx - 1] = segs[i].f1;
+    if (seg_pts > points - idx) seg_pts = points - idx;
+    segs[i].points = seg_pts;
+    if (freqs) {
+      if (seg_pts == 1) {
+        freqs[idx] = segs[i].f0;
+      } else {
+        band_freq_t step = (segs[i].f1 - segs[i].f0) / (seg_pts - 1);
+        if (step == 0) step = 1;
+        band_freq_t f = segs[i].f0;
+        for (uint16_t j = 0; j < seg_pts; j++, f += step)
+          freqs[idx + j] = f;
+        freqs[idx + seg_pts - 1] = segs[i].f1;  // last point on the band edge
+      }
+    }
+    idx += seg_pts;
   }
   return idx;
 }
@@ -151,21 +170,34 @@ static void band_sweep_rebuild(void) {
     band_sweep_pts = sweep_points;
     return;
   }
-  band_sweep_pts = band_segments_points(band_segs, band_seg_count, band_freqs, sweep_points);
+  band_sweep_pts = band_segments_points(band_segs, band_seg_count, NULL, sweep_points);
   if (band_sweep_pts < 2) {                     // could not place the segments
     band_mode = 0;
     band_sweep_pts = sweep_points;
-  } else {
-    band_mode = 1;
+    return;
   }
+  // band_mode is set by band_mode_set_on(); a rebuild only refreshes the
+  // segments, so ticking a band does not switch the sweep on by itself.
 }
 
 /*
  * These three are the hooks the rest of the firmware calls.
  */
 band_freq_t band_sweep_frequency(uint16_t idx) {
-  if (band_mode && idx < band_sweep_pts)
-    return band_freqs[idx];
+  if (band_mode && idx < band_sweep_pts) {
+    uint16_t base = 0;
+    for (uint16_t i = 0; i < band_seg_count; i++) {
+      uint16_t n = band_segs[i].points;
+      if (idx < base + n) {
+        uint16_t k = idx - base;
+        if (k == 0)          return band_segs[i].f0;
+        if (k == n - 1)      return band_segs[i].f1;
+        return band_segs[i].f0 +
+               (band_segs[i].f1 - band_segs[i].f0) * k / (n - 1);
+      }
+      base += n;
+    }
+  }
   return getFrequency_plain(idx);               // continuous sweep, as before
 }
 
@@ -173,13 +205,31 @@ uint16_t band_sweep_points(void) {
   return band_mode ? band_sweep_pts : sweep_points;
 }
 
+/* Number of segments in the current sweep (0 when the band list is off) */
+uint16_t band_sweep_segment_count(void) {
+  return band_mode ? band_seg_count : 0;
+}
+
+/* Last point index of segment `seg` in the current sweep. The segment starts at
+ * the previous segment's end + 1, so a point index >= this value belongs to a
+ * later segment and must not be joined to the point before it. */
+uint16_t band_sweep_segment_end(uint16_t seg) {
+  if (!band_mode || seg >= band_seg_count) return 0;
+  uint16_t base = 0;
+  for (uint16_t i = 0; i <= seg; i++) base += band_segs[i].points;
+  return base - 1;
+}
+
 uint8_t band_mode_is_on(void) {
   return band_mode;
 }
 
+/* Switch the band list sweep on or off. The tick boxes are left alone, so a
+ * chosen set of bands is kept while the sweep is off. */
 void band_mode_set_on(uint8_t on) {
   if (on) {
-    band_stale = 1;
+    band_mode  = 1;
+    band_stale = 1;                             // rebuild from the ticked bands
   } else {
     band_mode  = 0;
     band_stale = 0;
@@ -189,6 +239,12 @@ void band_mode_set_on(uint8_t on) {
 /* Call after any tick change: the next sweep picks the new list up. */
 void band_list_changed(void) {
   band_stale = 1;
+}
+
+/* Has the sweep plan changed since the last pass? The main loop polls this
+ * between passes, so a tick never rebuilds anything mid-sweep. */
+uint8_t band_plan_changed(void) {
+  return band_stale;
 }
 
 /*

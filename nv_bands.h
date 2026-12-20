@@ -23,7 +23,7 @@ typedef uint32_t band_freq_t;   // same width as freq_t (32 bit)
 // Maximum number of entries in a list (bands + gaps for one continuous range)
 #define BAND_LIST_MAX       12
 // Size of the list memory pool (one list per stored preset; reduce if tight on RAM)
-#define BAND_LIST_SLOTS      4
+#define BAND_LIST_SLOTS      2
 
 // One entry = one continuous piece of spectrum. t == 0 marks the end of list.
 typedef struct {
@@ -31,6 +31,7 @@ typedef struct {
   band_freq_t f1;               // segment stop frequency, Hz (f1 >= f0)
   uint8_t     t;                // id of the source band (0 = plain range, 1..N = band table index + 1)
   uint8_t     reserved;
+  uint16_t    points;           // sweep points given to this segment (band_segments_points)
 } band_seg_t;
 
 // One selectable band (a band plan line)
@@ -61,7 +62,7 @@ uint16_t band_list_segments(const band_list_t *bl, band_seg_t *segs, uint16_t ma
 
 // Segments -> sweep points, returns the number of points written (may be less
 // than points when some segments are too short to get a point).
-uint16_t band_segments_points(const band_seg_t *segs, uint16_t count,
+uint16_t band_segments_points(band_seg_t *segs, uint16_t count,
                               band_freq_t *freqs, uint16_t points);
 
 // Frequency of point idx in the current sweep (band list aware, continuous when off)
@@ -72,9 +73,21 @@ void band_sweep_prepare(void);
 
 // Called after any tick change, the next sweep picks the new list up
 void band_list_changed(void);
+// 1 while a tick / on-off change is waiting for the main loop to apply it
+uint8_t band_plan_changed(void);
+
+// Pick the list slot the sweep is built from (the UI edits this one)
+void band_list_select(uint16_t slot);
 
 // Sweep point count for the current sweep (nominal points minus short-segment losses)
 uint16_t band_sweep_points(void);
+
+// Segments of the current sweep (0 when the band list is off)
+uint16_t band_sweep_segment_count(void);
+// Index of the last point of segment `seg` (0 when off / out of range).
+// A point index >= this value starts a new band: no line is drawn from the
+// point before it, the two are not neighbours in frequency.
+uint16_t band_sweep_segment_end(uint16_t seg);
 
 // Is the band list mode active? 0 = off, 1 = on
 uint8_t band_mode_is_on(void);
