@@ -16,6 +16,14 @@ This repository contains the source code of the improved NanoVNA-H and NanoVNA-H
 
 The documentation describes the build and flash process on a MacOS or a Linux (Debian or Ubuntu) system, other Linux (or even BSD) systems may behave similar.
 
+# 2E0UMK Mods
+
+Band list (multi-segment sweep) for NanoVNA-D
+
+Adds STIMULUS -> BANDS to DiSlord's NanoVNA-D firmware: tick any combination of the 14 UK amateur bands and the sweep covers only those slices of spectrum, with the gaps left empty. Works with every display type (Smith, SWR, logmag, phase, ...) because only the sweep-point frequency lookup changes.
+
+Tested and works for my purposes (tuning a 40m loop simultaneously for 40m, 20m, 15, and 10m, then tuning a fan dipole to 10m, 12m, 15m, 17m). This saved me buckets of time.
+
 ## Prepare ARM Cross Tools
 
 **UPDATE**: Recent gcc version works to build NanoVNA, no need to use old version.
